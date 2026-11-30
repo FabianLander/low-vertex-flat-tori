@@ -39,7 +39,7 @@
  * slit is made there. With `rounded`, the mouth of every slit is rounded (`slitStrip`), so that
  * the pieces find their way into each other.
  *
- * THE PAGE. The thickened domain as large as an A4 page holds it, portrait or landscape.
+ * THE PAGE. The thickened domain as large as the page holds it (A4, or A3 with `paper`), portrait or landscape.
  *
  * Pure apart from the TextEncoder (through `Page`).
  */
@@ -50,7 +50,7 @@ import { modulus } from '@core/moduli/modulus.ts';
 import {
   creaseKinds, normalsPointOut, ekey, clipLeft, area, Page, linesSvg,
   CUT_C, MOUNTAIN_C, VALLEY_C, CREASE_LW, MOUNTAIN_DASH, VALLEY_DASH, CUT_LW, MARGIN, PRINT_MARGIN, TAB_H,
-  type V2, type CutoutInfo,
+  PAPERS, type Paper, type V2, type CutoutInfo,
 } from './cutout';
 import { clipHalf, slitStrip, TWO_SLITS, ONE_SLIT, SLIT_ROUND } from './slits';
 
@@ -256,6 +256,8 @@ export interface DomainOptions {
   readonly rounded?: boolean;
   /** Is there a header on the page (default true)? Without one the sheet takes the whole page but `PRINT_MARGIN`. */
   readonly text?: boolean;
+  /** A4 (the default) or A3. */
+  readonly paper?: Paper;
 }
 
 export interface Flap {
@@ -280,6 +282,7 @@ export interface Flap {
 export interface Seg { readonly a: V2; readonly b: V2 }
 
 export interface DomainSheet {
+  readonly paper: Paper;
   readonly W: number;
   readonly H: number;
   readonly page: 'portrait' | 'landscape';
@@ -570,15 +573,16 @@ export function layoutDomain(model: DomainModel, origin: V2, options: DomainOpti
   const gap = Math.min(FACE_CLEAR, Math.max(0, options.gap ?? 0)), rounded = options.rounded ?? false;
   const { a, b } = model;
 
-  // ---- the page: the thickened domain as large as A4 holds it under the header (if there is text; else
+  // ---- the page: the thickened domain as large as the page holds it under the header (if there is text; else
   // with PRINT_MARGIN all round). Moving every side out by w moves the corners along both sides'
   // directions, by w / sin of their angle each: sideways that is more than w if the domain is slanted. ----
   const text = options.text ?? true, M = text ? MARGIN : PRINT_MARGIN, top = text ? HEAD_ROOM : PRINT_MARGIN;
+  const paper = options.paper ?? 'A4', size: V2 = PAPERS[paper];
   const lb = Math.hypot(b[0], b[1]), u: V2 = [1, 0], v: V2 = [b[0] / lb, b[1] / lb];
   const bw = a[0] + Math.abs(b[0]), bh = b[1], hMin = Math.min(b[1], a[0] * b[1] / lb);
   const fitted = (margin: number): { s: number; page: 'portrait' | 'landscape' } => {
     const at = (W: number, H: number): number => Math.min((W - 2 * M - 2 * (margin / v[1]) * (1 + Math.abs(v[0]))) / bw, (H - top - M - 2 * margin) / bh);
-    const portrait = at(210, 297), landscape = at(297, 210);
+    const portrait = at(size[0], size[1]), landscape = at(size[1], size[0]);
     return portrait >= landscape ? { s: portrait, page: 'portrait' } : { s: landscape, page: 'landscape' };
   };
   // Joined, the margin of a side lies inside the opposite side: the two margins of a pair of sides must
@@ -587,7 +591,7 @@ export function layoutDomain(model: DomainModel, origin: V2, options: DomainOpti
   let w = Math.max(0, options.thickness ?? FLAP_W), { s, page } = fitted(w);
   if (2 * w > s * hMin) { w = 0.49 * s * hMin; ({ s, page } = fitted(w)); }
   const t = w / v[1];
-  const W = page === 'portrait' ? 210 : 297, H = page === 'portrait' ? 297 : 210;
+  const W = page === 'portrait' ? size[0] : size[1], H = page === 'portrait' ? size[1] : size[0];
   const X0 = W / 2 - s * (Math.min(0, b[0]) + a[0] + Math.max(0, b[0])) / 2, Y0 = (M + H - top) / 2 - s * b[1] / 2;
   const place = (p: V2): V2 => [X0 + s * p[0], Y0 + s * p[1]];                    // from the domain's own frame
   const toPage = (p: V2): V2 => place([p[0] - o[0], p[1] - o[1]]);
@@ -657,7 +661,7 @@ export function layoutDomain(model: DomainModel, origin: V2, options: DomainOpti
   }
 
   return {
-    W, H, page, scale: s, origin: [ox, oy], domain, outline, toPage, toModel,
+    paper, W, H, page, scale: s, origin: [ox, oy], domain, outline, toPage, toModel,
     creases, cuts, guides, faces, flaps, thickness: w, gap, rounded, joints, slits, bare,
     printedSide: model.printedSide, folds: { mountain, valley },
   };

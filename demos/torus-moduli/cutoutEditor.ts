@@ -10,23 +10,26 @@
  *   click a tab        it moves to the other copy of its seam.
  *
  * Hovering shows where a triangle would go. Faces that overlap after a move are tinted red: the
- * sheet would not cut out in one piece. Undo, reset, and "open PDF" on top, and "save SVG" if the
- * caller takes one: the lines of the sheet alone (`sheetSvg` in ./cutout.ts).
+ * sheet would not cut out in one piece. Undo and reset on top. At the bottom the paper (A3 unless
+ * A4 is chosen), "open PDF", and "save SVG" if the caller takes one: the lines of the sheet alone
+ * (`sheetSvg` in ./cutout.ts).
  *
  * A caller may open the editor on an arrangement of its own (`start`, which "reset" returns to
  * as well) and with the colours already on (`colours`); the default is the engine's development
  * with the colours off. The sheet carries no text unless "text" is ticked, and even then no
  * seam letters while the faces are coloured. With "slide-in tabs" the tabs are slit half way at
  * their thirds and so are the faces they slide into, and with colours each tab takes the colour
- * of that face (see ./cutout.ts).
+ * of that face (see ./cutout.ts). With "folded ledges" every edge without a tab gets a grey ledge
+ * folded back flat behind its face, a 360° mountain fold that stiffens the edge; the in-cuts of
+ * slide-in tabs run on through that fold into the ledge.
  *
  * Impure render boundary (DOM, canvas).
  */
 
 import type { Triangulation } from '@core/topology/triangulation.ts';
 import {
-  cutoutModel, initialArrangement, layoutSheet, mirrorSheet, movable, seamsOf, moveFace, flipTab, sheetPdf, sheetSvg, inside,
-  CUT_C, MOUNTAIN_C, VALLEY_C, TAB_FC, LETTER_C, MOUNTAIN_DASH, VALLEY_DASH,
+  cutoutModel, initialArrangement, layoutSheet, mirrorSheet, type Paper, movable, seamsOf, moveFace, flipTab, sheetPdf, sheetSvg, inside,
+  CUT_C, MOUNTAIN_C, VALLEY_C, TAB_FC, HEM_FC, LETTER_C, MOUNTAIN_DASH, VALLEY_DASH,
   type Arrangement, type Sheet, type CutoutInfo, type CutoutModel, type V2, type Copy,
 } from './cutout';
 
@@ -50,6 +53,7 @@ export function openCutoutEditor(triang: Triangulation, positions: ArrayLike<num
   const first = opts.start ? opts.start(model) : initialArrangement(model);
   let arr: Arrangement = first;
   let sheet: Sheet;                                   // set once the mirror checkbox exists
+  let paper: Paper = 'A3';
   const history: Arrangement[] = [];
 
   // ---- the overlay ----
@@ -103,16 +107,38 @@ export function openCutoutEditor(triang: Triangulation, positions: ArrayLike<num
   slitBox.type = 'checkbox';
   slitBox.checked = false;
   slitWrap.append(slitBox, document.createTextNode('slide-in tabs'));
-  bar.append(title, ...(info.faceColours ? [colourWrap] : []), slitWrap, textWrap, mirrorWrap, undoBtn, resetBtn, pdfBtn, ...(opts.saveSvg ? [svgBtn] : []), closeBtn);
+  // a ledge on every edge without a tab, folded back flat behind its face to stiffen the edge
+  const hemWrap = document.createElement('label');
+  hemWrap.style.cssText = mirrorWrap.style.cssText;
+  hemWrap.title = 'every edge without a tab gets a grey ledge, folded back flat behind its face (a 360° mountain fold) to stiffen the edge. With slide-in tabs the in-cuts run on through the fold into the ledge, so both layers are slit';
+  const hemBox = document.createElement('input');
+  hemBox.type = 'checkbox';
+  hemBox.checked = false;
+  hemWrap.append(hemBox, document.createTextNode('folded ledges'));
+  bar.append(title, ...(info.faceColours ? [colourWrap] : []), slitWrap, hemWrap, textWrap, mirrorWrap, undoBtn, resetBtn, closeBtn);
+  // the paper, A3 unless asked for A4, next to the buttons that make the sheet
+  const paperWrap = document.createElement('label');
+  paperWrap.style.cssText = 'display:flex;align-items:center;gap:6px;font:12px ui-monospace,monospace;color:#166534';
+  paperWrap.title = 'the paper the sheet is laid out on and printed at 100%';
+  const paperSel = document.createElement('select');
+  paperSel.style.cssText = 'font:12px ui-monospace,monospace;padding:4px 6px;border:1px solid #166534;border-radius:6px;color:#166534;background:#fff';
+  for (const name of ['A3', 'A4'] as const) paperSel.append(new Option(name, name, name === paper, name === paper));
+  paperWrap.append('paper', paperSel);
+  // the buttons that make the sheet sit at the bottom, where the bar of options above cannot crowd them out
+  const foot = document.createElement('div');
+  foot.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:10px;padding:10px 14px;border-top:1px solid rgba(0,0,0,0.1);background:#fff';
+  pdfBtn.style.padding = '8px 18px';
+  foot.append(paperWrap, ...(opts.saveSvg ? [svgBtn] : []), pdfBtn);
+
   // the sheet as it is shown and printed: the layout of the arrangement, mirrored or not. Face
   // numbers and seam keys survive the mirror, so picking, moving and flipping tabs are unaffected.
   // Without text the net is turned to fill the page. The angle is kept from one layout to the next unless another one
   // prints at least 3% larger, so the sheet does not spin with every move.
   let turn: number | undefined;
   const laid = (): Sheet => {
-    const text = textBox.checked, slits = slitBox.checked;
-    let s = layoutSheet(model, arr, { text, slits });
-    if (!text && turn !== undefined) { const kept = layoutSheet(model, arr, { text, turn, slits }); if (s.scale < 1.03 * kept.scale) s = kept; }
+    const text = textBox.checked, slits = slitBox.checked, hems = hemBox.checked;
+    let s = layoutSheet(model, arr, { text, slits, hems, paper });
+    if (!text && turn !== undefined) { const kept = layoutSheet(model, arr, { text, turn, slits, hems, paper }); if (s.scale < 1.03 * kept.scale) s = kept; }
     turn = text ? undefined : s.turn;
     return mirrorBox.checked ? mirrorSheet(s) : s;
   };
@@ -120,7 +146,7 @@ export function openCutoutEditor(triang: Triangulation, positions: ArrayLike<num
   const hint = document.createElement('div');
   hint.style.cssText = 'padding:6px 14px;font-size:12px;color:rgba(20,20,20,0.7)';
   hint.textContent = 'Click a triangle on the outline: it moves across its seam nearest the click to the other copy of that seam, and carries the tabs of the folds it leaves (it can move if the rest of the sheet stays in one piece). '
-    + `Click a glue tab to move it to the other copy of its seam. Then open the PDF${opts.saveSvg ? ', or save the lines alone as an SVG' : ''}.`;
+    + `Click a glue tab to move it to the other copy of its seam. Then open the PDF at the bottom${opts.saveSvg ? ', or save the lines alone as an SVG' : ''}.`;
   const status = document.createElement('div');
   status.style.cssText = 'padding:0 14px 6px;font-size:12px';
   const host = document.createElement('div');
@@ -128,7 +154,7 @@ export function openCutoutEditor(triang: Triangulation, positions: ArrayLike<num
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;touch-action:none';
   host.append(canvas);
-  root.append(bar, hint, status, host);
+  root.append(bar, hint, status, host, foot);
   document.body.append(root);
 
   // ---- page ↔ canvas ----
@@ -175,6 +201,8 @@ export function openCutoutEditor(triang: Triangulation, positions: ArrayLike<num
       }
       if (hover?.kind === 'tab' && hover.seam === t.seam) { poly(t.poly); ctx.fillStyle = 'rgba(22,101,52,0.22)'; ctx.fill(); }
     }
+    // folded ledges, grey whatever the colours
+    for (const h of sheet.hems) { poly(h.poly); ctx.fillStyle = rgb(HEM_FC); ctx.fill(); }
     // lines, in the PDF's styles
     const px = (pt: number): number => Math.max(0.6, pt * PT * k);
     for (const l of sheet.lines) {
@@ -214,7 +242,8 @@ export function openCutoutEditor(triang: Triangulation, positions: ArrayLike<num
       ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(22,101,52,0.55)'; ctx.stroke();
     }
     // the status line
-    const parts = [`A4 ${sheet.page}`, `${sheet.scale.toFixed(1)} mm per unit`, `${sheet.seams} seams`, `${sheet.tabs.length} tabs`,
+    const parts = [`${sheet.paper} ${sheet.page}`, `${sheet.scale.toFixed(1)} mm per unit`, `${sheet.seams} seams`, `${sheet.tabs.length} tabs`,
+      ...(hemBox.checked ? [`${sheet.hems.length} of ${sheet.copies.length - sheet.tabs.length} folded ledges`] : []),
       `${sheet.creases.mountain} mountain and ${sheet.creases.valley} valley folds`, `the printed side ends up ${sheet.printedSide}`];
     const warn: string[] = [];
     if (sheet.overlaps.length) warn.push(`${sheet.overlaps.length === 1 ? 'two faces overlap' : `${sheet.overlaps.length} pairs of faces overlap`}: the sheet would not cut out in one piece`);
@@ -269,6 +298,9 @@ export function openCutoutEditor(triang: Triangulation, positions: ArrayLike<num
   };
   mirrorBox.onchange = () => { sheet = laid(); hover = null; draw(); };
   slitBox.onchange = () => { sheet = laid(); hover = null; draw(); };
+  hemBox.onchange = () => { sheet = laid(); hover = null; draw(); };
+  // on other paper the angle at which the net prints largest is looked for afresh
+  paperSel.onchange = () => { paper = paperSel.value as Paper; turn = undefined; sheet = laid(); hover = null; draw(); };
   colourBox.onchange = () => draw();
   closeBtn.onclick = close;
   window.addEventListener('resize', draw);

@@ -5,8 +5,8 @@
  *
  * THE ARRANGEMENT starts as the net of the panel exactly: `developNet` of the same positions, the
  * same tree of faces, seen from the side the panel's camera sees it from (the net's +z side, the
- * plane drawn with x to the right and y up), scaled to fill an A4 page, portrait or landscape,
- * whichever holds it larger. It is not turned or mirrored. The reader may then move a face
+ * plane drawn with x to the right and y up), scaled to fill the page (A4, or A3 with `paper`),
+ * portrait or landscape, whichever holds it larger. It is not turned or mirrored. The reader may then move a face
  * across one of its seams: the torus is flat, so the two copies of a seam differ by a
  * translation, a period of the torus, and the face is translated by it. An arrangement is
  * therefore one translation per face and, for each seam, which of its two copies carries the
@@ -50,12 +50,25 @@
  * that lies on top is seen, so with colours a slide-in tab takes the colour of the face it lies
  * on, not the grey of a glue tab.
  *
+ * FOLDED LEDGES (`hems`) stiffen the edges that carry no tab. Every copy of a seam without a tab
+ * gets a ledge `TAB_H` deep, folded back flat behind its own face: a mountain fold through 360°,
+ * a mountain on either side of the paper, so `mirrorSheet` leaves it one. Folded back, the ledge
+ * lies on the back of its face, so on the sheet it is the reflection in the copy of the strip of
+ * that face along the copy: 1.2 mm clear of the face's other two creases and, at the two ends,
+ * nearer to this copy than to those creases (so two ledges on one face never meet once folded).
+ * It keeps clear of the net, the tabs and the other ledges on the sheet, and once folded of the
+ * tabs of other seams glued behind its face, shaved back at an end or made shallower where it
+ * would not, and left out where nothing fits. The tab of the same seam is glued (or slid) onto it.
+ * With slide-in tabs the in-cuts of the face stay where they are and run on through the fold into
+ * the ledge as their reflection, so after folding both layers are slit at the same place. The
+ * ledges are grey, whatever the colours.
+ *
  * Pure apart from the TextEncoder.
  */
 
 import type { Triangulation } from '@core/topology/triangulation.ts';
 import { developNet } from '@core/moduli/develop.ts';
-import { slitStrip, span, TWO_SLITS, ONE_SLIT, SLIT_ROUND, ARC_STEPS } from './slits';
+import { slitStrip, span, clipHalf, TWO_SLITS, ONE_SLIT, SLIT_ROUND, ARC_STEPS } from './slits';
 
 export type V2 = readonly [number, number];
 type V3 = readonly [number, number, number];
@@ -85,6 +98,8 @@ export const CUT_C: Rgb = [0x11 / 255, 0x11 / 255, 0x11 / 255];
 export const MOUNTAIN_C: Rgb = [0x1b / 255, 0x78 / 255, 0x37 / 255];
 export const VALLEY_C: Rgb = [0x76 / 255, 0x2a / 255, 0x83 / 255];
 export const TAB_FC: Rgb = [0xf2 / 255, 0xf2 / 255, 0xf2 / 255];
+/** A folded ledge. */
+export const HEM_FC: Rgb = [0.8, 0.8, 0.8];
 export const LETTER_C: Rgb = [0.45, 0.45, 0.45];
 export const CREASE_LW = 1.05;                                 // pt
 // matplotlib scales a dash pattern by the line width: (7.5, 2.2, 1.2, 2.2) and (5, 3) at 1.05 pt
@@ -93,7 +108,9 @@ export const VALLEY_DASH = [5.0, 3.0].map((x) => x * CREASE_LW);
 export const CUT_LW = 0.4, TAB_LW = 0.35;
 
 // ---- the page, in mm ----
-const A4: V2 = [210, 297];
+/** The paper a sheet can be laid out on, portrait, in mm. The modules lay out on A4 unless told; the editors default to A3. */
+export const PAPERS = { A4: [210, 297], A3: [297, 420] } as const satisfies Record<string, V2>;
+export type Paper = keyof typeof PAPERS;
 export const MARGIN = 11, TAB_ROOM = 6, HEADER = 26;
 /** The white around a sheet without text, in mm: no header, and just enough edge for a printer. */
 export const PRINT_MARGIN = 6;
@@ -105,6 +122,8 @@ export const TAB_H = 6;
 export const SLIT_PART = 0.5;
 const TAB_MIN_DEPTH = 2.5, TAB_MIN_BASE = 4, TAB_MIN_AREA = 20;
 const TAB_FACE_CLEAR = 1.2, TAB_NET_CLEAR = 0.5, TAB_TAB_CLEAR = 1.0;
+/** A folded ledge keeps this far from the bisector it ends along, 0.5 mm from what is glued behind its face, and its ends 0.5 mm from an in-cut. */
+const HEM_MITRE = 0.25, HEM_GLUED_CLEAR = 0.5, HEM_CUT_CLEAR = 0.5;
 /**
  * A ledge that would end too near another tab is offered cut back as well: by `TAB_TRIM` mm at a time, at most
  * `TAB_TRIMS` times in all (at one end, or shared between the two), and to no less than `TAB_TRIM_MIN` of its seam.
@@ -198,6 +217,20 @@ function polyDistance(P: readonly V2[], Q: readonly V2[]): number {
   }
   return best;
 }
+/** The part of the segment p q inside a counter-clockwise convex polygon, its boundary included, or null. */
+function clipSegment(p: V2, q: V2, poly: readonly V2[]): [V2, V2] | null {
+  let t0 = 0, t1 = 1;
+  const dx = q[0] - p[0], dy = q[1] - p[1];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], ex = b[0] - a[0], ey = b[1] - a[1];
+    const fp = ex * (p[1] - a[1]) - ey * (p[0] - a[0]), fd = ex * dy - ey * dx;                // left of a → b is inside
+    if (Math.abs(fd) < 1e-15) { if (fp < -1e-12) return null; continue; }
+    const t = -fp / fd;
+    if (fd > 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t);
+    if (t0 > t1) return null;
+  }
+  return [[p[0] + t0 * dx, p[1] + t0 * dy], [p[0] + t1 * dx, p[1] + t1 * dy]];
+}
 /** The area two counter-clockwise convex polygons have in common. */
 function overlapArea(P: readonly V2[], Q: readonly V2[]): number {
   let poly = P.slice();
@@ -271,9 +304,25 @@ export interface Tab {
    */
   readonly pieces?: readonly V2[][];
 }
-export interface Line { readonly a: V2; readonly b: V2; readonly kind: 'mountain' | 'valley' | 'cut'; readonly width: number; readonly edge?: readonly [number, number] }
+export interface Line {
+  readonly a: V2; readonly b: V2; readonly kind: 'mountain' | 'valley' | 'cut'; readonly width: number; readonly edge?: readonly [number, number];
+  /** The fold of a folded ledge: a mountain on either side of the paper. */
+  readonly hem?: true;
+}
+/** A ledge on a copy without a tab, folded back flat behind its own face. */
+export interface Hem {
+  readonly seam: string;
+  readonly face: number;
+  readonly copy: Copy;
+  /** The ledge on the page, beyond the copy, counter-clockwise. */
+  readonly poly: V2[];
+  /** Its fold on the copy runs from P0 to P1 (in the copy's direction, A to B). */
+  readonly P0: V2;
+  readonly P1: V2;
+}
 
 export interface Sheet {
+  readonly paper: Paper;
   readonly W: number;
   readonly H: number;
   readonly page: 'portrait' | 'landscape';
@@ -291,6 +340,8 @@ export interface Sheet {
   readonly adjacency: readonly (readonly number[])[];
   readonly copies: readonly Copy[];
   readonly tabs: readonly Tab[];
+  /** The folded ledges, with `hems`: on the copies without a tab, where one fits. */
+  readonly hems: readonly Hem[];
   /** Seams the arrangement wants a tab on but where none fits. */
   readonly missingTabs: readonly string[];
   readonly lines: readonly Line[];
@@ -320,13 +371,18 @@ function joined(model: CutoutModel, faces: V2[][], key: string): boolean {
  * is turned as well: by `turn` degrees if given, else by the angle (in half degrees) at which it prints largest.
  * `slits`: are the tabs slide-in tabs, slit and joined to slits in the faces they lie on (default false: glue tabs)?
  * The tabs are placed the same either way.
+ * `hems`: does every copy without a tab get a ledge folded back behind its face (default false)? The tabs are placed
+ * first and the same either way.
+ * `paper`: A4 (the default) or A3.
  */
-export function layoutSheet(model: CutoutModel, arr: Arrangement, opts: { readonly text?: boolean; readonly turn?: number; readonly slits?: boolean } = {}): Sheet {
+export function layoutSheet(model: CutoutModel, arr: Arrangement,
+                            opts: { readonly text?: boolean; readonly turn?: number; readonly slits?: boolean; readonly hems?: boolean; readonly paper?: Paper } = {}): Sheet {
   const T = model.triang.triangles;
   const faces = placed(model, arr);
   const local = (t: number, v: number): number => T[t].indexOf(v);
 
-  // ---- the page: the arrangement as large as an A4 page holds it, under the header if there is text, turned if not ----
+  // ---- the page: the arrangement as large as the page holds it, under the header if there is text, turned if not ----
+  const paper = opts.paper ?? 'A4', A4: V2 = PAPERS[paper];
   const text = opts.text ?? true, M = text ? MARGIN : PRINT_MARGIN, head = text ? HEADER : 0;
   const pts = faces.flat();
   const fitTurned = (deg: number) => {
@@ -492,6 +548,8 @@ export function layoutSheet(model: CutoutModel, arr: Arrangement, opts: { readon
   const cutOf = new Map<Tab, V2[][]>();
   const faceCuts: V2[][] = [];
   const gapsOf = new Map<Copy, [V2, V2][]>();
+  /** The in-cuts of each face copy: where each meets the copy (one point, or the two ends of its rounded mouth) and its polylines. */
+  const incutsOf = new Map<Copy, { ends: V2[]; paths: V2[][] }[]>();
   const slitTab = (t: Tab): Tab => {
     const { P0, P1 } = t, L = dist(P0, P1), ux = (P1[0] - P0[0]) / L, uy = (P1[1] - P0[1]) / L;
     // the tab in its own frame: the base on y = 0 from x = 0 to L, the tab below it
@@ -514,18 +572,95 @@ export function layoutSheet(model: CutoutModel, arr: Arrangement, opts: { readon
       if (-end < 1e-9) continue;
       const arc = (cx: number, from: number, to: number): V2[] => Array.from({ length: ARC_STEPS + 1 },
         (_, i) => { const th = from + (to - from) * i / ARC_STEPS; return [cx + rf * Math.cos(th), -rf + rf * Math.sin(th)] as V2; });
+      const incuts = incutsOf.get(other) ?? [];
+      incutsOf.set(other, incuts);
       if (rf > 0 && x - rf > 0 && x + rf < L) {
-        if (-end - rf > 1e-9) faceCuts.push(onFace([[x, -rf], [x, end]]));
-        faceCuts.push(onFace(arc(x - rf, Math.PI / 2, 0)), onFace(arc(x + rf, Math.PI, Math.PI / 2)));   // from the edge to the slit, and back out
+        const paths = [onFace(arc(x - rf, Math.PI / 2, 0)), onFace(arc(x + rf, Math.PI, Math.PI / 2))];   // from the edge to the slit, and back out
+        if (-end - rf > 1e-9) paths.unshift(onFace([[x, -rf], [x, end]]));
+        faceCuts.push(...paths);
         const [g0, g1] = onFace([[x - rf, 0], [x + rf, 0]]);
         gapsOf.set(other, [...(gapsOf.get(other) ?? []), [g0, g1]]);
-      } else faceCuts.push(onFace([[x, 0], [x, end]]));
+        incuts.push({ ends: [g0, g1], paths });
+      } else {
+        const path = onFace([[x, 0], [x, end]]);
+        faceCuts.push(path);
+        incuts.push({ ends: [path[0]], paths: [path] });
+      }
     }
     return slit;
   };
   const tabs: Tab[] = opts.slits ? best.map(slitTab) : best;
   const tabOf = new Map<Copy, Tab>(tabs.map((t) => [t.copy, t]));
   const missingTabs = seamKeys.filter((k) => arr.tabFace.has(k) && !tabs.some((t) => t.seam === k));
+
+  // ---- folded ledges: every copy without a tab, the longest first, gets the reflection of the strip of its face along it ----
+  const hems: Hem[] = [];
+  /** For each ledge: its copy's frame (x along A → B, y into the face), its fold from b0 to b1, and the ledge in that frame. */
+  const hemFrame = new Map<Copy, { toF: (p: V2) => V2; fromF: (p: V2) => V2; b0: number; b1: number; poly: V2[] }>();
+  if (opts.hems) {
+    for (const cp of copies.filter((c) => !tabOf.has(c)).sort((p, q) => dist(q.A, q.B) - dist(p.A, p.B))) {
+      const F = cp.face, { A, B } = cp, L = dist(A, B);
+      const u: V2 = [(B[0] - A[0]) / L, (B[1] - A[1]) / L], n: V2 = [-u[1], u[0]];                // n points into the face
+      const toF = (p: V2): V2 => { const dx = p[0] - A[0], dy = p[1] - A[1], y = dx * n[0] + dy * n[1]; return [dx * u[0] + dy * u[1], Math.abs(y) < 1e-9 ? 0 : y]; };
+      const fromF = (p: V2): V2 => [A[0] + p[0] * u[0] + p[1] * n[0], A[1] + p[0] * u[1] + p[1] * n[1]];
+      const apex = toF(tris[F].find((p) => dist(p, A) > 1e-9 && dist(p, B) > 1e-9)!);
+      const al = Math.atan2(apex[1], apex[0]), be = Math.atan2(apex[1], L - apex[0]);           // the face's angles at A and B
+      // where the in-cuts of this face meet the copy: a ledge may not end in one or right beside it
+      const mouths = (incutsOf.get(cp) ?? []).map(({ ends }) => {
+        const xs = ends.map((p) => toF(p)[0]);
+        return [Math.min(...xs) - HEM_CUT_CLEAR, Math.max(...xs) + HEM_CUT_CLEAR] as const;
+      });
+      /** The strip of the face along the copy, `h` deep, from x0 to x1, in the frame: where the ledge lies once folded. */
+      const strip = (h: number, x0: number, x1: number): V2[] => {
+        let f: V2[] = [[0, 0], [L, 0], apex];
+        f = clipHalf(f, 0, -1, -h);
+        f = clipHalf(f, Math.sin(al), -Math.cos(al), TAB_FACE_CLEAR);                              // clear of the creases at A and B
+        f = clipHalf(f, -Math.sin(be), -Math.cos(be), TAB_FACE_CLEAR - L * Math.sin(be));
+        f = clipHalf(f, Math.sin(al / 2), -Math.cos(al / 2), HEM_MITRE);                           // nearer to this copy than to them
+        f = clipHalf(f, -Math.sin(be / 2), -Math.cos(be / 2), HEM_MITRE - L * Math.sin(be / 2));
+        f = clipHalf(clipHalf(f, 1, 0, x0), -1, 0, -x1);
+        f = f.map((p) => (Math.abs(p[1]) < 1e-9 ? [p[0], 0] as V2 : p));
+        return f.filter((p, i) => dist(p, f[(i + 1) % f.length]) > 1e-9);
+      };
+      /** What the ledge would run into: on the sheet, or once folded behind its face. */
+      const offender = (hem: V2[], folded: V2[]): V2[] | null => {
+        if (offPage(hem)) return hem.filter((p) => p[0] < 5 || p[0] > PW - 5 || p[1] < 5 || p[1] > bodyH);
+        for (let k = 0; k < tris.length; k++) if (k !== F && polyDistance(tris[k], hem) < TAB_NET_CLEAR) return [...tris[k]];
+        for (const o of [...tabs, ...hems]) if (polyDistance(o.poly, hem) < TAB_TAB_CLEAR) return o.poly;
+        for (const t of tabs) {
+          if (t.copy.mateFace !== F || t.seam === cp.seam) continue;
+          const g = glued(t.copy, t.poly);
+          if (polyDistance(g, folded) < HEM_GLUED_CLEAR) return g;
+        }
+        return null;
+      };
+      let found: { f: V2[]; b0: number; b1: number } | null = null;
+      for (const h of [TAB_H, 0.8 * TAB_H, 0.62 * TAB_H, 0.48 * TAB_H]) {
+        if (h < TAB_MIN_DEPTH) break;
+        let x0 = 0, x1 = L;
+        for (let it = 0; it < 24 && !found; it++) {
+          const f = strip(h, x0, x1), xs = f.filter((p) => p[1] === 0).map((p) => p[0]);
+          if (f.length < 3 || xs.length < 2) break;
+          const b0 = Math.min(...xs), b1 = Math.max(...xs);
+          if (b1 - b0 < TAB_MIN_BASE || Math.max(...f.map((p) => p[1])) < TAB_MIN_DEPTH || Math.abs(area(f)) < TAB_MIN_AREA) break;
+          // an end that falls in the mouth of an in-cut moves past it
+          const atA = mouths.find(([p, q]) => b0 > p && b0 < q), atB = mouths.find(([p, q]) => b1 > p && b1 < q);
+          if (atA) { x0 = atA[1]; continue; }
+          if (atB) { x1 = atB[0]; continue; }
+          const bad = offender(f.map((p) => fromF([p[0], -p[1]])), f.map(fromF));
+          if (!bad) { found = { f, b0, b1 }; break; }
+          // shave the end nearer the offender
+          const cx = bad.reduce((sum, p) => sum + toF(p)[0], 0) / bad.length, step = Math.max(1.5, 0.05 * L);
+          if (cx < (b0 + b1) / 2) x0 = b0 + step; else x1 = b1 - step;
+        }
+        if (found) break;
+      }
+      if (!found) continue;
+      const frame = found.f.map((p) => [p[0], -p[1]] as V2).reverse();                         // the reflection, counter-clockwise again
+      hems.push({ seam: cp.seam, face: F, copy: cp, poly: frame.map(fromF), P0: fromF([found.b0, 0]), P1: fromF([found.b1, 0]) });
+      hemFrame.set(cp, { toF, fromF, b0: found.b0, b1: found.b1, poly: frame });
+    }
+  }
 
   // ---- the lines ----
   const lines: Line[] = [];
@@ -544,14 +679,40 @@ export function layoutSheet(model: CutoutModel, arr: Arrangement, opts: { readon
   for (const cp of copies) {
     const tab = tabOf.get(cp);
     if (!tab) {
-      // the whole copy, or what the mouths of the slits in this face leave of it
+      // the whole copy, or what the mouths of the slits in this face leave of it: cut, or along a folded ledge its fold
       const L = dist(cp.A, cp.B), at = (p: V2): number => ((p[0] - cp.A[0]) * (cp.B[0] - cp.A[0]) + (p[1] - cp.A[1]) * (cp.B[1] - cp.A[1])) / L;
+      const hem = hemFrame.get(cp);
+      const point = (x: number): V2 => [cp.A[0] + (x / L) * (cp.B[0] - cp.A[0]), cp.A[1] + (x / L) * (cp.B[1] - cp.A[1])];
+      const keep = (p: V2, q: V2): void => {
+        const x0 = at(p), x1 = at(q);
+        if (!hem) { lines.push({ a: p, b: q, kind: 'cut', width: CUT_LW }); return; }
+        const parts: [number, number, boolean][] = [[x0, Math.min(x1, hem.b0), false], [Math.max(x0, hem.b0), Math.min(x1, hem.b1), true], [Math.max(x0, hem.b1), x1, false]];
+        for (const [a, b, fold] of parts) {
+          if (b - a <= 1e-9) continue;
+          const pa = a === x0 ? p : point(a), pb = b === x1 ? q : point(b);
+          lines.push(fold ? { a: pa, b: pb, kind: 'mountain', width: CREASE_LW, hem: true } : { a: pa, b: pb, kind: 'cut', width: CUT_LW });
+        }
+      };
       let from = cp.A;
       for (const [g0, g1] of (gapsOf.get(cp) ?? []).map(([p, q]) => (at(p) <= at(q) ? [p, q] : [q, p])).sort((g, h) => at(g[0]) - at(h[0]))) {
-        if (at(g0) - at(from) > 1e-9) lines.push({ a: from, b: g0, kind: 'cut', width: CUT_LW });
+        if (at(g0) - at(from) > 1e-9) keep(from, g0);
         from = g1;
       }
-      if (L - at(from) > 1e-9) lines.push({ a: from, b: cp.B, kind: 'cut', width: CUT_LW });
+      if (L - at(from) > 1e-9) keep(from, cp.B);
+      if (hem) {
+        // the ledge's outline but its fold, and the in-cuts of the face run on through the fold into the ledge
+        hem.poly.forEach((p, i) => {
+          const q = hem.poly[(i + 1) % hem.poly.length];
+          if (p[1] !== 0 || q[1] !== 0) lines.push({ a: hem.fromF(p), b: hem.fromF(q), kind: 'cut', width: TAB_LW });
+        });
+        for (const { paths } of incutsOf.get(cp) ?? []) for (const path of paths) {
+          const mirrored = path.map((p) => { const f = hem.toF(p); return [f[0], -f[1]] as V2; });
+          for (let k = 0; k + 1 < mirrored.length; k++) {
+            const seg = clipSegment(mirrored[k], mirrored[k + 1], hem.poly);
+            if (seg && dist(seg[0], seg[1]) > 1e-9) lines.push({ a: hem.fromF(seg[0]), b: hem.fromF(seg[1]), kind: 'cut', width: CUT_LW });
+          }
+        }
+      }
       continue;
     }
     if (dist(cp.A, tab.P0) > 0.15) lines.push({ a: cp.A, b: tab.P0, kind: 'cut', width: CUT_LW });
@@ -575,7 +736,7 @@ export function layoutSheet(model: CutoutModel, arr: Arrangement, opts: { readon
   for (let i = 0; i < tris.length; i++) for (let j = i + 1; j < tris.length; j++) if (overlapArea(tris[i], tris[j]) > 1e-3) overlaps.push([i, j]);
 
   return {
-    W: PW, H: PH, page, scale: s, turn: fit.deg, toPage, tris, folds, adjacency, copies, tabs, missingTabs, lines, letters, overlaps,
+    paper, W: PW, H: PH, page, scale: s, turn: fit.deg, toPage, tris, folds, adjacency, copies, tabs, hems, missingTabs, lines, letters, overlaps,
     printedSide: model.printedOutside ? 'outside' : 'inside', creases: { mountain, valley }, seams: seamKeys.length,
   };
 }
@@ -657,6 +818,7 @@ export function sheetPdf(sheet: Sheet, info: CutoutInfo): Uint8Array {
       if (t.pieces) piece.forEach((p, i) => pdf.line(p, piece[(i + 1) % piece.length], c, 0.3, null));
     }
   }
+  for (const h of sheet.hems) pdf.fill(h.poly, HEM_FC);
   for (const l of sheet.lines) {
     if (l.kind === 'cut') pdf.line(l.a, l.b, CUT_C, l.width, null);
     else pdf.line(l.a, l.b, l.kind === 'mountain' ? MOUNTAIN_C : VALLEY_C, l.width, l.kind === 'mountain' ? MOUNTAIN_DASH : VALLEY_DASH);
@@ -671,6 +833,7 @@ export function sheetPdf(sheet: Sheet, info: CutoutInfo): Uint8Array {
     const note = (sheet.tabs.some((t) => t.pieces)
       ? `Print at 100%. Cut along the solid lines, the tabs and all slits included, and fold. Slide each tab into ${edge}, slit into slit: it goes over and under the face in turn. `
       : `Print at 100%. Cut along the solid lines, tabs included, fold, and glue each tab behind ${edge}. `)
+      + (sheet.hems.length ? 'First fold each dark grey ledge flat behind its face. ' : '')
       + `Mountain and valley are seen from the printed side, which ends up on the ${sheet.printedSide} of the torus.`;
     pdf.text(note, [MARGIN, top - 15], 2.4, [0.35, 0.35, 0.35], 'left', sheet.W - 2 * MARGIN);
     const lx = sheet.W - MARGIN - 52;
@@ -706,7 +869,9 @@ export function mirrorSheet(sheet: Sheet): Sheet {
       ...t, poly: t.poly.map(m), P0: m(t.P1), P1: m(t.P0), copy: flipCopy(t.copy),
       ...(t.pieces ? { pieces: t.pieces.map((piece) => piece.map(m)).reverse() } : {}),
     })),
-    lines: sheet.lines.map((l) => ({ ...l, a: m(l.a), b: m(l.b), kind: flipKind(l.kind) })),
+    hems: sheet.hems.map((h) => ({ ...h, poly: h.poly.map(m).reverse(), P0: m(h.P1), P1: m(h.P0), copy: flipCopy(h.copy) })),
+    // a folded ledge goes behind its face on either side of the paper: its fold stays a mountain
+    lines: sheet.lines.map((l) => ({ ...l, a: m(l.a), b: m(l.b), kind: l.hem ? l.kind : flipKind(l.kind) })),
     letters: sheet.letters.map((l) => ({ ...l, at: m(l.at) })),
     printedSide: sheet.printedSide === 'outside' ? 'inside' : 'outside',
     creases: { mountain: sheet.creases.valley, valley: sheet.creases.mountain },

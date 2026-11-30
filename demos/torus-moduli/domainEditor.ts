@@ -17,14 +17,14 @@
  *                      is thickened and nothing more, up to the 1.2 mm of the print sheets, where
  *                      every cut face keeps its own piece of the margin.
  *
- * "open PDF" on top, and "save SVG" if the caller takes one: the lines of the sheet alone, the
- * guides included (`domainSvg` in ./domainCutout.ts).
+ * At the bottom the paper (A3 unless A4 is chosen), "open PDF", and "save SVG" if the caller takes
+ * one: the lines of the sheet alone, the guides included (`domainSvg` in ./domainCutout.ts).
  *
  * Impure render boundary (DOM, canvas).
  */
 
 import type { Triangulation } from '@core/topology/triangulation.ts';
-import { inside, CUT_C, MOUNTAIN_C, VALLEY_C, CREASE_LW, MOUNTAIN_DASH, VALLEY_DASH, CUT_LW, type CutoutInfo, type V2 } from './cutout';
+import { inside, CUT_C, MOUNTAIN_C, VALLEY_C, CREASE_LW, MOUNTAIN_DASH, VALLEY_DASH, CUT_LW, type CutoutInfo, type Paper, type V2 } from './cutout';
 import {
   domainModel, tilingPatch, layoutDomain, domainPdf, domainSvg, latticeCoords, FACE_CLEAR, UNDER_FC, GUIDE_C, GUIDE_LW, GUIDE_DASH,
   type DomainModel, type DomainSheet, type Patch,
@@ -48,7 +48,8 @@ export function openDomainEditor(triang: Triangulation, positions: ArrayLike<num
   let rounded = true;                                                   // the mouths of the slits
   let origin: V2 = [0.5, 0.5];
   let text = false;                                                     // the "text" checkbox: header room on the page
-  let sheet: DomainSheet = layoutDomain(model, origin, { gap, rounded, text });
+  let paper: Paper = 'A3';
+  let sheet: DomainSheet = layoutDomain(model, origin, { gap, rounded, text, paper });
   let patch: Patch = tilingPatch(model, sheet.thickness / sheet.scale);
 
   // ---- the overlay ----
@@ -101,12 +102,26 @@ export function openDomainEditor(triang: Triangulation, positions: ArrayLike<num
   textBox.type = 'checkbox';
   textBox.checked = false;
   textWrap.append(textBox, document.createTextNode('text'));
-  bar.append(title, gapS.box, ...(info.faceColours ? [colourWrap] : []), textWrap, slitBtn, sideBtn, centreBtn, pdfBtn, ...(opts.saveSvg ? [svgBtn] : []), closeBtn);
+  bar.append(title, gapS.box, ...(info.faceColours ? [colourWrap] : []), textWrap, slitBtn, sideBtn, centreBtn, closeBtn);
+  // the paper, A3 unless asked for A4, next to the buttons that make the sheet
+  const paperWrap = document.createElement('label');
+  paperWrap.style.cssText = 'display:flex;align-items:center;gap:6px;font:12px ui-monospace,monospace;color:#166534';
+  paperWrap.title = 'the paper the sheet is laid out on and printed at 100%';
+  const paperSel = document.createElement('select');
+  paperSel.style.cssText = 'font:12px ui-monospace,monospace;padding:4px 6px;border:1px solid #166534;border-radius:6px;color:#166534;background:#fff';
+  for (const name of ['A3', 'A4'] as const) paperSel.append(new Option(name, name, name === paper, name === paper));
+  paperWrap.append('paper', paperSel);
+  // the buttons that make the sheet sit at the bottom, where the bar of options above cannot crowd them out
+  const foot = document.createElement('div');
+  foot.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:10px;padding:10px 14px;border-top:1px solid rgba(0,0,0,0.1);background:#fff';
+  pdfBtn.style.padding = '8px 18px';
+  foot.append(paperWrap, ...(opts.saveSvg ? [svgBtn] : []), pdfBtn);
+
   const hint = document.createElement('div');
   hint.style.cssText = 'padding:6px 14px;font-size:12px;color:rgba(20,20,20,0.7)';
   hint.textContent = 'Drag the domain over the tiling (arrow keys move it by 1 mm of the page, with shift by 0.2 mm). What is inside it is the sheet. '
     + 'The sheet is the domain with a margin around it, in which the tiling carries on. The margin is slit, so that opposite sides slide into each other: grey pieces end up underneath, white ones on top. '
-    + `The slider keeps the margin off the creases. Scroll to zoom, drag the tiling to pan. Then open the PDF${opts.saveSvg ? ', or save the lines alone as an SVG' : ''}.`;
+    + `The slider keeps the margin off the creases. Scroll to zoom, drag the tiling to pan. Then open the PDF at the bottom${opts.saveSvg ? ', or save the lines alone as an SVG' : ''}.`;
   const status = document.createElement('div');
   status.style.cssText = 'padding:0 14px 6px;font-size:12px';
   const host = document.createElement('div');
@@ -114,7 +129,7 @@ export function openDomainEditor(triang: Triangulation, positions: ArrayLike<num
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:default';
   host.append(canvas);
-  root.append(bar, hint, status, host);
+  root.append(bar, hint, status, host, foot);
   document.body.append(root);
 
   // ---- the model's plane (y up) ↔ canvas: k pixels per unit, (cx, cy) in the middle of the canvas ----
@@ -204,7 +219,7 @@ export function openDomainEditor(triang: Triangulation, positions: ArrayLike<num
     const A = Math.hypot(sheet.domain[1][0] - sheet.domain[0][0], sheet.domain[1][1] - sheet.domain[0][1]);
     const B = Math.hypot(sheet.domain[3][0] - sheet.domain[0][0], sheet.domain[3][1] - sheet.domain[0][1]);
     const angle = Math.atan2(model.b[1], model.b[0]) * 180 / Math.PI;
-    const parts = [`A4 ${sheet.page}`, `${sheet.scale.toFixed(1)} mm per unit`, `sides ${A.toFixed(1)} mm and ${B.toFixed(1)} mm at ${angle.toFixed(1)}°`,
+    const parts = [`${sheet.paper} ${sheet.page}`, `${sheet.scale.toFixed(1)} mm per unit`, `sides ${A.toFixed(1)} mm and ${B.toFixed(1)} mm at ${angle.toFixed(1)}°`,
       `a margin of ${sheet.thickness.toFixed(0)} mm, ${sheet.slits} slits`, `${sheet.folds.mountain} mountain and ${sheet.folds.valley} valley folds`,
       `the printed side ends up ${sheet.printedSide}`];
     const warn = sheet.bare.map((e) => `no flap fits on the two sides ${e === 0 ? `of ${A.toFixed(0)} mm` : `of ${B.toFixed(0)} mm`}: they run along a crease or too close to it`);
@@ -216,7 +231,7 @@ export function openDomainEditor(triang: Triangulation, positions: ArrayLike<num
 
   function moveTo(next: V2): void {
     origin = [Math.min(1, Math.max(0, next[0])), Math.min(1, Math.max(0, next[1]))];
-    sheet = layoutDomain(model, origin, { gap, rounded, text });
+    sheet = layoutDomain(model, origin, { gap, rounded, text, paper });
     draw();
   }
 
@@ -288,6 +303,8 @@ export function openDomainEditor(triang: Triangulation, positions: ArrayLike<num
   svgBtn.onclick = () => opts.saveSvg?.(domainSvg(sheet));
   // without text the sheet fills the page, at a larger scale, so the tiling around it is redone too
   textBox.onchange = () => { text = textBox.checked; moveTo(origin); patch = tilingPatch(model, sheet.thickness / sheet.scale); draw(); };
+  // on other paper the sheet is printed at another scale, so the tiling around it is redone too
+  paperSel.onchange = () => { paper = paperSel.value as Paper; moveTo(origin); patch = tilingPatch(model, sheet.thickness / sheet.scale); draw(); };
   colourBox.onchange = () => draw();
   // keys go to the editor while it is open, not to the moduli plot underneath (capture, first)
   const close = (): void => { window.removeEventListener('resize', draw); window.removeEventListener('keydown', onKey, true); root.remove(); };
